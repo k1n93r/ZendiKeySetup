@@ -208,6 +208,37 @@ if ($LASTEXITCODE -ne 0) {
     throw "Build failed with exit code $LASTEXITCODE"
 }
 
+$codeSignCert = Get-ChildItem Cert:\CurrentUser\My |
+    Where-Object {
+        $_.HasPrivateKey -and
+        $_.NotAfter -gt (Get-Date) -and
+        ($_.EnhancedKeyUsageList | Where-Object { $_.ObjectId -eq '1.3.6.1.5.5.7.3.3' })
+    } |
+    Sort-Object NotAfter -Descending |
+    Select-Object -First 1
+
+if ($null -ne $codeSignCert) {
+    Write-Host "Signing with certificate: $($codeSignCert.Subject) [$($codeSignCert.Thumbprint)]"
+    $signed = $null
+    foreach ($tsUrl in @('http://timestamp.digicert.com', 'http://timestamp.sectigo.com')) {
+        try {
+            $signed = Set-AuthenticodeSignature -FilePath $output -Certificate $codeSignCert -HashAlgorithm SHA256 -TimestampServer $tsUrl
+            if ($null -ne $signed.SignerCertificate) {
+                Write-Host "Authenticode signed & timestamped via $tsUrl (Status: $($signed.Status))"
+                break
+            }
+        } catch {
+            Write-Warning "Timestamp attempt via $tsUrl failed: $_"
+        }
+    }
+    if ($null -eq $signed -or $null -eq $signed.SignerCertificate) {
+        $signed = Set-AuthenticodeSignature -FilePath $output -Certificate $codeSignCert -HashAlgorithm SHA256
+        Write-Host "Authenticode signed without remote timestamp (Status: $($signed.Status))"
+    }
+} else {
+    Write-Warning "No local Code Signing certificate found in Cert:\CurrentUser\My"
+}
+
 $hash = (Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash
 Write-Host "Built: $output"
 Write-Host "SHA256: $hash"
